@@ -1,9 +1,12 @@
 #include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
 #include<unistd.h>
 #include<dirent.h>
 #include<pwd.h>
 #include<grp.h>
 #include<time.h>
+#include<locale.h>
 #include<sys/stat.h>
 
 #ifdef _WIN32
@@ -14,14 +17,18 @@
 
 char show_all=0;
 char long_format=0;
+char reverse_sort=0;
 
 void mode_string(mode_t mode,char* str);
-void print_long(const char* dir,const char* name);
+void print_long(const char* full_path,const char* name);
+int compare_name(const void* a,const void* b);
 
 int main(int arg_c,char* arg_v[])
 {
  int i=1;
  int path_index=-1;
+
+ setlocale(LC_ALL,"");
 
  while(i < arg_c)
  {
@@ -39,9 +46,13 @@ int main(int arg_c,char* arg_v[])
     {
      long_format=1;
     }
+    else if(arg_v[i][j] == 'r')
+    {
+     reverse_sort=1;
+    }
     else
     {
-     fprintf(stderr,"Usage: %s [-al] [path]\n",arg_v[0]);
+     fprintf(stderr,"Usage: %s [-alr] [path]\n",arg_v[0]);
      return 1; 
     }
     ++j;
@@ -64,6 +75,27 @@ int main(int arg_c,char* arg_v[])
   path=".";
  }
 
+ struct stat path_st;
+
+ if(stat(path,&path_st) < 0)
+ {
+  perror("stat");
+  return 1;
+ }
+
+ if(!S_ISDIR(path_st.st_mode))
+ {
+  if(long_format)
+  {
+   print_long(path,path);
+  }
+  else
+  {
+   printf("%s\n",path);
+  }
+  return 0;
+ }
+
  DIR* dir=opendir(path);
 
  if(!dir)
@@ -74,23 +106,83 @@ int main(int arg_c,char* arg_v[])
 
  struct dirent* entry;
 
+ char** names=NULL;
+ int count=0;
+ int capacity=0;
+
  while((entry=readdir(dir)) != NULL)
  {
+
+  if(strcmp(entry->d_name,".") == 0 || strcmp(entry->d_name,"..") == 0)
+  {
+   continue;
+  }
+
   if(!show_all && entry->d_name[0] == '.')
   {
    continue;
   }
-  if(long_format)
+
+  if(count >= capacity)
   {
-   print_long(path,entry->d_name);
+   capacity=capacity ? capacity*2 : 64;
+   char** temp=realloc(names,capacity*sizeof(char*));
+
+   if(!temp)
+   {
+    perror("realloc");
+    break;
+   }
+   names=temp;
   }
-  else
+  names[count]=strdup(entry->d_name);
+
+  if(!names[count])
   {
-   printf("%s\n",entry->d_name);
+   perror("strdup");
+   break;
   }
+  ++count;
  }
 
  closedir(dir);
+
+ if(count > 0)
+ {
+  qsort(names,count,sizeof(char*),compare_name);
+ }
+
+ if(show_all)
+ {
+  if(long_format)
+  {
+   char p[4096];
+   snprintf(p,sizeof(p),"%s/%s",path,".");
+   print_long(p,".");
+   snprintf(p,sizeof(p),"%s/%s",path,"..");
+   print_long(p,"..");
+  }
+  else
+  {
+   printf(".\n..\n");
+  }
+ }
+
+ for(i=0;i < count;++i)
+ {
+  if(long_format)
+  {
+   char full_path[4096];
+   snprintf(full_path,sizeof(full_path),"%s/%s",path,names[i]);
+   print_long(full_path,names[i]);
+  }
+  else
+  {
+   printf("%s\n",names[i]);
+  }
+  free(names[i]);
+ }
+ free(names);
 
  return 0;
 }
@@ -146,11 +238,11 @@ void mode_string(mode_t mode,char* str)
 
  if(mode & S_IXUSR)
  {
-  str[3]='x';
+  str[3]=(mode & S_ISUID) ? 's' : 'x';
  }
  else
  {
-  str[3]='-';
+  str[3]=(mode & S_ISUID) ? 'S' : '-';
  }
 
  if(mode & S_IRGRP)
@@ -173,11 +265,11 @@ void mode_string(mode_t mode,char* str)
 
  if(mode & S_IXGRP)
  {
-  str[6]='x';
+  str[6]=(mode & S_ISGID) ? 's' : 'x';
  }
  else
  {
-  str[6]='-';
+  str[6]=(mode & S_ISGID) ? 'S' : '-';
  }
 
  if(mode & S_IROTH)
@@ -200,23 +292,20 @@ void mode_string(mode_t mode,char* str)
 
  if(mode & S_IXOTH)
  {
-  str[9]='x';
+  str[9]=(mode & S_ISVTX) ? 't' : 'x';
  }
  else
  {
-  str[9]='-';
+  str[9]=(mode & S_ISVTX) ? 'T' : '-';
  }
 
  str[10]='\0';
 }
 
-void print_long(const char* dir,const char* name)
+void print_long(const char* full_path,const char* name)
 {
- char full_path[4096];
- 
- snprintf(full_path,sizeof(full_path),"%s/%s",dir,name);
-
  struct stat st;
+
  if(lstat(full_path,&st) < 0)
  {
   perror(name);
@@ -258,4 +347,10 @@ void print_long(const char* dir,const char* name)
  strftime(time_buffer,sizeof(time_buffer),"%e %b %H:%M",time);
 
  printf("%s %lu %s %s %ld %s %s\n",modes,(unsigned long)st.st_nlink,user,group,(long)st.st_size,time_buffer,name);
+}
+
+int compare_name(const void* a,const void* b)
+{
+ int r=strcoll(*(char**)a,*(char**)b);
+ return reverse_sort ? -r : r;
 }
